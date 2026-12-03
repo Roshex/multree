@@ -1,0 +1,4 @@
+# sdist extras (the wheel holds the package only)
+graft tests
+graft examples
+global-exclude __pycache__ *.py[cod]

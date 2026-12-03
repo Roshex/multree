@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multree"
+dynamic = ["version"]                      # from multree/__init__.py (__version__)
+description = "Reticulate trees (MUL-trees and phylogenetic networks) and measures to compare them"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [
+  { name = "Ronen Shtein" },
+  { name = "Tom Ulanovski" },
+]
+keywords = ["phylogenetics", "phylogenetic network", "MUL-tree", "reticulation", "polyploidy"]
+classifiers = [
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: OS Independent",
+]
+dependencies = [
+  "ete3>=3.1.2",
+  "six",                                   # ete3 imports six and cgi without declaring them;
+  "legacy-cgi; python_version >= '3.13'",  # cgi left the standard library in Python 3.13
+  "networkx>=2.8",
+  "numpy>=1.22",
+  "scipy>=1.8",
+  "pandas>=1.4",
+  "matplotlib>=3.5",
+  "seaborn>=0.12",
+  "pyvis>=0.3.1",
+]
+
+[project.optional-dependencies]
+# mu-distance between networks; phylonetwork 2.2.2 does not build on Python >= 3.12
+mu = ["phylonetwork==2.2.2; python_version < '3.12'"]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/Roshex/multree"
+Repository = "https://github.com/Roshex/multree"
+Issues = "https://github.com/Roshex/multree/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "multree.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["multree*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+filterwarnings = [
+  "ignore:'cgi' is deprecated:DeprecationWarning",   # inside ete3
+  "ignore::DeprecationWarning:phylonetwork",          # pyparsing names inside phylonetwork
+]
