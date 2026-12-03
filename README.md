@@ -107,4 +107,4 @@ pandas, matplotlib, seaborn, pyvis; phylonetwork 2.2.2 for the mu-distance (see 
 
 ## License
 
-GNU General Public License v3 or later (see [LICENSE](https://github.com/Roshex/multree/blob/HEAD/LICENSE)).
+MIT License (see [LICENSE](https://github.com/Roshex/multree/blob/HEAD/LICENSE)).
