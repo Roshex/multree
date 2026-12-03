@@ -45,7 +45,7 @@ Tests: `pip install -e ".[test]"`, then `pytest`.
 | --- | --- |
 | `reticulate_tree.py` | `ReticulateTree`: Newick / MUL-tree / extended Newick (#H) / ete3 / networkx input; MUL-tree -> network by HOLM folding (`multree_to_dag`) or Polyphest-style folding (`polyphest_multree_to_dag`); network -> MUL-tree; extended Newick out; reticulation count, leaves and sisters; edit distance (`get_edit_distance`, `a - b`, `get_edit_distance_multree`); mu-distance; plots |
 | `compare_reticulations.py` | `pairwise_compare` and the many-network tables (`pairwise_comparison`, `one_stop_compare`), `are_identical`, heatmaps |
-| `holm_python.py` | Ronen's earlier standalone HOLM implementation, superseded by `multree_to_dag`; kept for reference |
+| `holm_python.py` | earlier standalone HOLM implementation, superseded by `multree_to_dag`; kept for reference |
 | `tests/test_multree.py` | the pairwise checks of PhyloFold's `test_evaluate.py` on the package: both Jaccard modes, mu-distance, `num_rets_bias`, the `edit_distance` switch, `one_stop_compare`, and `visualize` / `visualize2` with `launch=False` |
 
 ## Provenance
