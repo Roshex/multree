@@ -51,8 +51,8 @@ def compare_ploidy_diff(leaf_counts_A, leaf_counts_B):
     TP = FP = FN = 0
     
     for t in taxa:
-        c1 = leaf_counts_A.get(t, 0) - 1  # truth copies beyond diploid
-        c2 = leaf_counts_B.get(t, 0) - 1  # predicted copies
+        c1 = max(0, leaf_counts_A.get(t, 0) - 1)  # truth copies beyond diploid
+        c2 = max(0, leaf_counts_B.get(t, 0) - 1)  # predicted copies
         if c1 == 0 and c2 == 0:
             continue
         common = min(c1, c2)
@@ -417,23 +417,21 @@ def pairwise_compare(obj1, obj2, df=None, partial_match=False, edit_distance=Tru
         **compare_mu(obj1, obj2),
     }
 
-def are_identical(obj1, obj2):
+def are_identical(obj1, obj2, printout=False):
     '''
     Check if two ReticulateTree objects are identical by comparing the measurements.
+    Skips NP-hard graph edit distance because it is not used in the return condition.
     '''
-    # Compare all measurements
-    comp = pairwise_compare(obj1, obj2)
-    print(f'Comparison vector: {comp.values()}')
-    # Edit distancd is bugged probably due to internal nodes being unmatched...
-    # num_rets_diff now returns absolute difference, num_rets_bias returns signed difference
-    return (#comp['edit_distance'] == 0 and
-            comp['num_rets_diff'] == 0 and
+    comp = pairwise_compare(obj1, obj2, edit_distance=False)
+    if printout:
+        print(f'Comparison vector: {comp.values()}')
+    return (comp['num_rets_diff'] == 0 and
             comp['num_rets_bias'] == 0 and
             comp['ploidy_diff']['dist'] == 0.0 and
             comp['ret_leaf_jaccard']['dist'] == 0.0 and
             comp['ret_sisters_jaccard']['dist'] == 0.0)
 
-def pairwise_comparison(df, debug=False):
+def pairwise_comparison(df, debug=False, edit_distance=True):
     ''' Create pairwise comparison matrix for each measurement. '''
     names = df.index
     n = len(names)
@@ -453,17 +451,18 @@ def pairwise_comparison(df, debug=False):
             name1, name2 = names[i], names[j]
             if debug:
                 print(f'Comparing {name1} vs {name2}')
-            results = pairwise_compare(name1, name2, df)
+            results = pairwise_compare(name1, name2, df, edit_distance=edit_distance)
             for k in metrics:
-                res = results[k]
-                if debug:
-                    print(f'  {k}: {res}')
-                if isinstance(res, dict):
-                    res = res['dist']  # take only the score, not the dict
-                metrics[k][i, j] = res
-                # Symmetric fill
-                if i != j:
-                    metrics[k][j, i] = res
+                if not (k == 'edit_distance' and not edit_distance):  # skip edit_distance if disabled
+                    res = results[k]
+                    if debug:
+                        print(f'  {k}: {res}')
+                    if isinstance(res, dict):
+                        res = res['dist']  # take only the score, not the dict
+                    metrics[k][i, j] = res
+                    # Symmetric fill
+                    if i != j:
+                        metrics[k][j, i] = res
 
     dfs = {}
     for k, mat in metrics.items():
@@ -471,7 +470,7 @@ def pairwise_comparison(df, debug=False):
 
     return dfs
 
-def one_stop_compare(phylo_trees: dict, printout: bool = True, visualize: bool = False):
+def one_stop_compare(phylo_trees: dict, printout: bool = True, visualize: bool = False, edit_distance: bool = True):
 
     results = []
     logs = []
@@ -490,24 +489,34 @@ def one_stop_compare(phylo_trees: dict, printout: bool = True, visualize: bool =
 
     try:
         df = pd.DataFrame(results).set_index('name')
-        comparison = pairwise_comparison(df, debug=printout)
+        comparison = pairwise_comparison(df, debug=printout, edit_distance=edit_distance)
     except Exception as e:
         logs.append(f'Error processing DataFrame: {e}')
         return {'data': None, 'comparisons': None, 'logs': logs}
 
     return {'data': df, 'comparisons': comparison, 'logs': logs}
 
-def plot_comparison_heatmaps(comparison_matrices, phylo_df, save_path=None):
-    # Plot each as heatmap
+def plot_comparison_heatmaps(comparison_matrices, phylo_df, save_path=None, show=True, dpi=400):
+    save_dir = Path(save_path) if save_path is not None else None
+    if save_dir is not None:
+        save_dir.mkdir(parents=True, exist_ok=True)
+    n = len(phylo_df.index)
+    side = max(6.0, min(24.0, n * 0.72 + 2.6))
+    annot_size = max(6.0, min(10.0, 11.0 - 0.18 * max(0, n - 6)))
+
     for metric, matrix in comparison_matrices.items():
-        plt.figure(figsize=(8, 6))
+        fig, ax = plt.subplots(figsize=(side, side * 0.85))
         sns.heatmap(matrix, annot=True, fmt=".2f", cmap='coolwarm', square=True,
-                    xticklabels=phylo_df.index, yticklabels=phylo_df.index)
-        plt.title(f'{metric.upper()} Heatmap')
-        plt.tight_layout()
-        if save_path:
-            plt.savefig(save_path / f'{metric}_heatmap.png', dpi=600)
-        plt.show()
+                    annot_kws={'size': annot_size},
+                    xticklabels=phylo_df.index, yticklabels=phylo_df.index, ax=ax)
+        ax.set_title(f'{metric.replace("_", " ").title()} Heatmap', fontweight='bold', pad=10)
+        fig.tight_layout()
+        if save_dir is not None:
+            fig.savefig(save_dir / f'{metric}_heatmap.png', dpi=dpi, bbox_inches='tight')
+        if show:
+            plt.show()
+        else:
+            plt.close(fig)
 
 if __name__ == '__main__':
 

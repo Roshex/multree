@@ -279,7 +279,7 @@ if __name__ == "__main__":
     mlt = MultilabeledTree(newick)
 
     print("All Taxa:", mlt.get_all_taxa())
-    print("Special Nodes:", mlt.get_number_of_special_nodes())
+    print("Total Nodes:", len(mlt.all_node_heights))
 
     for node in mlt.tree.traverse():
         print(f"Node: {node.name or 'internal'}, Height: {mlt.get_height(node)}, Multiset: {mlt.get_multiset(node)}")

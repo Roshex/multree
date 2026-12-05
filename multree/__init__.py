@@ -4,4 +4,4 @@
     from multree import compare_reticulations
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"

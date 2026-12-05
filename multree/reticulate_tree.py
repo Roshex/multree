@@ -269,8 +269,10 @@ class ReticulateTree:
             preds = list(G.predecessors(node))
             succs = list(G.successors(node))
 
-            # Skip autopolyploidy nodes - they represent WGD events and should be preserved
-            if G.nodes[node].get('autopolyploidy', False):
+            # Skip autopolyploidy nodes (or any node with parallel incoming edges) -
+            # they represent WGD events and must be preserved.
+            if (G.nodes[node].get('autopolyploidy', False)
+                    or any(G[p][node].get('multiplicity', 1) > 1 for p in preds)):
                 continue
 
             # Here we can't use `is_reticulation_node` because it checks in-degree > 1,
@@ -331,27 +333,31 @@ class ReticulateTree:
             for n in nodes_at_height:
                 groups[key_fn(n)].append(n)
 
-            # For each group with >1 node, pick the first as the retained node and treat the rest as isomorphs
+            # For each group with >1 ALIVE node, pick the first as the retained node and treat the rest as isomorphs
             for group_nodes in groups.values():
+                group_nodes = [n for n in group_nodes if id(n) in G]
                 if len(group_nodes) <= 1:
                     continue
 
                 leader = group_nodes[0]  # the node we keep and attach the reticulation above
                 # If leader has no parent, we cannot insert a reticulation above it (mirrors previous behavior)
                 parent_leader = leader.up
-                if not parent_leader:
+                if not parent_leader or id(parent_leader) not in G:
                     # This mirrors previous code that only inserts reticulation when parent exists.
                     # Skip group if there's no valid parent for leader.
                     continue
 
                 pid = id(parent_leader)
                 nid_leader = id(leader)
+                if not G.has_edge(pid, nid_leader):
+                    continue
 
-                # Count distinct parents among alive nodes for event classification
+                # Count distinct parents (and per-parent multiplicity) among alive nodes for event classification
                 alive_parents = [pid]  # leader's parent (leader is always alive at this point)
 
                 # Insert reticulation node above leader in G
                 retic_node = cls._insert_reticulation(G, pid, nid_leader)
+                G[pid][retic_node]['multiplicity'] = 1
 
                 # For every other isomorphic node in the group, reroute its parent's edge(s) to the retic node
                 for iso in group_nodes[1:]:
@@ -362,14 +368,15 @@ class ReticulateTree:
                     if iso_pid and id(iso) in G:
                         alive_parents.append(iso_pid)
 
-                    # Detect autopolyploidy: identical subtrees under the same parent
-                    if iso_pid == pid:
-                        G.nodes[retic_node]['autopolyploidy'] = True
-
                     # If the DAG contains the edge we expect, replace it so the parent's edge now goes to the retic node
                     if iso_pid and G.has_edge(iso_pid, id(iso)):
                         G.remove_edge(iso_pid, id(iso))
-                        G.add_edge(iso_pid, retic_node)
+                        if G.has_edge(iso_pid, retic_node):
+                            G[iso_pid][retic_node]['multiplicity'] = (
+                                G[iso_pid][retic_node].get('multiplicity', 1) + 1
+                            )
+                        else:
+                            G.add_edge(iso_pid, retic_node, multiplicity=1)
 
                     # Remove the isomorphic subtree nodes from the DAG (exactly as before)
                     to_delete = [id(n) for n in iso.traverse()]
@@ -378,6 +385,8 @@ class ReticulateTree:
                 # Store event counts: auto = copies under same parent, allo = connections between parents
                 k = len(alive_parents)
                 d = len(set(alive_parents))
+                if k > d:
+                    G.nodes[retic_node]['autopolyploidy'] = True
                 G.nodes[retic_node]['auto_events'] = k - d
                 G.nodes[retic_node]['allo_events'] = d - 1
 
@@ -424,13 +433,17 @@ class ReticulateTree:
 
         # Process from top (root) to bottom (leaves)
         for h in sorted(height_map.keys(), reverse=True):
-            nodes_to_check = list(height_map[h])
+            nodes_to_check = [n for n in height_map[h] if id(n) in G]
             while nodes_to_check:
                 node = nodes_to_check.pop(0)
+                if id(node) not in G:
+                    continue
                 isomorphic_trees = [node]
                 remaining = []
 
                 for other in nodes_to_check:
+                    if id(other) not in G:
+                        continue
                     if is_near_isomorphic(node, other):
                         isomorphic_trees.append(other)
                     else:
@@ -441,16 +454,19 @@ class ReticulateTree:
                 if len(isomorphic_trees) > 1:
                     leader = isomorphic_trees[0]
                     parent_leader = leader.up
-                    if not parent_leader:
+                    if not parent_leader or id(parent_leader) not in G:
                         continue  # Can't insert reticulation above root
 
                     pid = id(parent_leader)
                     nid_leader = id(leader)
+                    if not G.has_edge(pid, nid_leader):
+                        continue
 
                     # Count distinct parents among alive nodes for event classification
                     alive_parents = [pid]  # leader's parent
 
                     retic_node = cls._insert_reticulation(G, pid, nid_leader)
+                    G[pid][retic_node]['multiplicity'] = 1
 
                     for iso in isomorphic_trees[1:]:
                         iso_parent = iso.up
@@ -460,18 +476,21 @@ class ReticulateTree:
                         if iso_pid and id(iso) in G:
                             alive_parents.append(iso_pid)
 
-                        # Detect autopolyploidy: identical subtrees under the same parent
-                        if iso_pid == pid:
-                            G.nodes[retic_node]['autopolyploidy'] = True
-
                         if iso_parent and G.has_edge(iso_pid, id(iso)):
                             G.remove_edge(iso_pid, id(iso))
-                            G.add_edge(iso_pid, retic_node)
+                            if G.has_edge(iso_pid, retic_node):
+                                G[iso_pid][retic_node]['multiplicity'] = (
+                                    G[iso_pid][retic_node].get('multiplicity', 1) + 1
+                                )
+                            else:
+                                G.add_edge(iso_pid, retic_node, multiplicity=1)
                         G.remove_nodes_from([id(n) for n in iso.traverse()])
 
                     # Store event counts
                     k = len(alive_parents)
                     d = len(set(alive_parents))
+                    if k > d:
+                        G.nodes[retic_node]['autopolyploidy'] = True
                     G.nodes[retic_node]['auto_events'] = k - d
                     G.nodes[retic_node]['allo_events'] = d - 1
 
@@ -518,8 +537,10 @@ class ReticulateTree:
                 G.nodes[node_id]['label'] = curr_node.name
 
             for child_id in G.successors(node_id):
-                child_subtree = build_tree(child_id)
-                curr_node.add_child(child_subtree)
+                mult = G[node_id][child_id].get('multiplicity', 1)
+                for _ in range(mult):
+                    child_subtree = build_tree(child_id)
+                    curr_node.add_child(child_subtree)
 
             return curr_node
 
@@ -553,7 +574,7 @@ class ReticulateTree:
             if name.startswith('#') and G.out_degree(n) == 0:  # leaf reference
                 hid = name[1:]  # strip the '#' prefix
                 if hid not in defs:
-                    continue
+                    raise ValueError(f"Undefined reticulation reference '#{hid}' in extended Newick.")
 
                 parent = next(G.predecessors(n), None)
                 if parent is None:
@@ -563,15 +584,20 @@ class ReticulateTree:
                 G.remove_node(n)  # remove leaf reference
 
                 target = defs[hid]
-                if G.out_degree(target) > 1:  # cladistic case
-                    G.add_edge(parent, target, **edata)
+                if G.out_degree(target) > 1:  # cladistic case: wrap children under structural node once
                     new_node = hid + '_ref'
                     G.add_node(new_node)
                     for child in list(G.successors(target)):
                         G.add_edge(new_node, child, **G[target][child])
                         G.remove_edge(target, child)
                     G.add_edge(target, new_node)  # structural only
-                else:  # direct case
+
+                if G.has_edge(parent, target):
+                    # Parallel edge from the same parent -> autopolyploidy
+                    G[parent][target]['multiplicity'] = G[parent][target].get('multiplicity', 1) + 1
+                    G.nodes[target]['autopolyploidy'] = True
+                else:
+                    edata.setdefault('multiplicity', 1)
                     G.add_edge(parent, target, **edata)
 
                 renamed_targets.add(hid)
@@ -582,67 +608,89 @@ class ReticulateTree:
     def enewick_to_dag(cls, enewick_str):
         '''
         Convert enriched Newick with #H reticulation markers into a DAG.
+        - Supports single-leaf `(A)#H1`, clade `(A,B)#H1`, nested reticulations, and
+          autopolyploidy parallel edges `((A)#H1,#H1)` / `((A,B)#H1,#H1)`.
         - Branch lengths from #H reference leaves are preserved on the edge to the reticulation node.
         - Reticulation -> new internal node edges have no branch length (structural only).
         '''
         # Step 1: parse as-is into DAG
-        tree = Tree(enewick_str, format=1) # format for Newick TBD !!!
+        tree = Tree(enewick_str, format=1)
         G = cls.tree_to_dag(tree)
 
-        # Step 2: find definition nodes (internal nodes ending in #H)
+        # Step 2: find definition nodes (internal nodes starting with '#')
         defs = cls._find_reticulation_defs(G)
 
         # Step 3: link references and track retnodes
         renamed_targets = cls._link_and_track_references(G, defs)
 
-        # Step 4: rename all reticulation targets
+        # Step 4: rename all reticulation targets and record auto/allo event counts
         for hid in renamed_targets:
             target = defs[hid]
+            preds = list(G.predecessors(target))
+            k = sum(G[p][target].get('multiplicity', 1) for p in preds)
+            d = len(preds)
             new_tgt_key = 'retic_' + hid
             nx.relabel_nodes(G, {target: new_tgt_key}, copy=False)
             G.nodes[new_tgt_key]['label'] = 'Ret.'  # mark as reticulation
+            G.nodes[new_tgt_key]['auto_events'] = k - d
+            G.nodes[new_tgt_key]['allo_events'] = d - 1
+            if k > d:
+                G.nodes[new_tgt_key]['autopolyploidy'] = True
+
+        if not nx.is_directed_acyclic_graph(G):
+            raise ValueError("Extended Newick contains a cycle among reticulation references.")
 
         return G
 
     def to_enewick(self, filename=None):
         G = self.dag
-        retnodes = set(self.retnodes)  # reticulation nodes (no numbering)
-        
-        # Assign new #H IDs to reticulation nodes
-        hid_map = {node: str(i) for i, node in enumerate(sorted(retnodes))}
-        
-        # Find root
+        retnodes = set(self.retnodes)
+
+        # Assign deterministic 1-based #H IDs to reticulation nodes (safe across mixed int/str keys)
+        hid_map = {node: str(i + 1) for i, node in enumerate(sorted(retnodes, key=str))}
+
         root = self.get_dag_root(G)
+        defined = set()  # reticulations already emitted as definitions
 
-        defined = set()  # keep track of reticulations already defined
-
-        def build(node, parent=None):
-            # If reticulation node
+        def build(node):
             if node in retnodes:
                 hid = hid_map[node]
-                if node not in defined and (parent is None or parent not in retnodes):
-                    # First encounter from main parent → definition
+                if node not in defined:
                     defined.add(node)
                     children = list(G.successors(node))
                     if not children:
-                        # Reticulation leaf alone
                         return f"#H{hid}"
-                    inner = ",".join(build(c, node) for c in children)
-                    return f"({inner})#H{hid}"
-                else:
-                    # Reference form (from other parents)
-                    return f"#H{hid}"
+                    # If single non-reticulation internal child (clade), emit `(c1,c2)#Hk`
+                    # directly without an extra redundant unary parenthesis layer.
+                    if len(children) == 1:
+                        only = children[0]
+                        mult = G[node][only].get('multiplicity', 1)
+                        if mult == 1 and only not in retnodes and G.out_degree(only) > 1:
+                            inner_parts = []
+                            for gc in G.successors(only):
+                                gmult = G[only][gc].get('multiplicity', 1)
+                                for _ in range(gmult):
+                                    inner_parts.append(build(gc))
+                            return f"({','.join(inner_parts)})#H{hid}"
+                    parts = []
+                    for c in children:
+                        mult = G[node][c].get('multiplicity', 1)
+                        for _ in range(mult):
+                            parts.append(build(c))
+                    return f"({','.join(parts)})#H{hid}"
+                return f"#H{hid}"
 
-            # Non-reticulation node
             children = list(G.successors(node))
             if not children:
-                # leaf: output label or node id
-                label = G.nodes[node].get("label", str(node))
-                return label
-            
-            label = G.nodes[node].get("label", "")
-            inner = ",".join(build(c, node) for c in children)
-            return f"({inner}){label}"
+                return str(G.nodes[node].get("label", str(node)))
+
+            parts = []
+            for c in children:
+                mult = G[node][c].get('multiplicity', 1)
+                for _ in range(mult):
+                    parts.append(build(c))
+            label = G.nodes[node].get("label", "") or ""
+            return f"({','.join(parts)}){label}"
 
         newick_str = build(root) + ";"
 
@@ -656,214 +704,359 @@ class ReticulateTree:
 
     def __str__(self):
         return self.tree_str
-    
-    def visualize(self, filename=None, uid_labeled=False, launch=True):
 
-
-        G = self.dag
-        depths = self.compute_depths(G)
+    @classmethod
+    def _vis_layout_and_style(cls, G, layout='barycenter', uid_labeled=False, figsize=None):
+        """
+        Compute node positions, adaptive figure size, node/font sizing, and visual
+        styling for a phylogenetic network DAG `G`. Scales cleanly from tiny 4-leaf
+        trees up to large 60+ taxon multi-reticulation networks.
+        """
+        depths = cls.compute_depths(G)
         max_depth = max(depths.values()) if depths else 0
-
-        # Group nodes by layer
         layers = defaultdict(list)
         for node, d in depths.items():
             layers[d].append(node)
 
-        # ---------------------------------------------------------
-        # BREADTH SORTING (Barycenter Heuristic for Crossing Min.)
-        # ---------------------------------------------------------
-        # 1. Assign initial arbitrary X coordinates
-        x_coords = {}
-        for d, nodes in layers.items():
-            for i, n in enumerate(nodes):
-                x_coords[n] = i
+        if layout == 'barycenter':
+            # Initial arbitrary ordering
+            x_coords = {}
+            for d, nodes in layers.items():
+                for i, n in enumerate(nodes):
+                    x_coords[n] = float(i)
 
-        # 2. Sweep top-down and bottom-up to untangle edges
-        for _ in range(5):  # 5 sweeps is usually enough to converge
-            # Top-down sweep
-            for d in range(1, max_depth + 1):
-                if d not in layers: continue
-                def parent_avg_x(n):
-                    preds = list(G.predecessors(n))
-                    if not preds: return x_coords[n]
-                    return sum(x_coords[p] for p in preds) / len(preds)
-                
-                layers[d].sort(key=parent_avg_x)
-                for i, n in enumerate(layers[d]):
-                    x_coords[n] = i
-                    
-            # Bottom-up sweep
+            # Barycenter sweeps to reduce edge crossings
+            for _ in range(8):
+                for d in range(1, max_depth + 1):
+                    if d not in layers:
+                        continue
+                    layers[d].sort(key=lambda n: (
+                        sum(x_coords[p] for p in G.predecessors(n)) / G.in_degree(n)
+                        if G.in_degree(n) > 0 else x_coords[n]
+                    ))
+                    for i, n in enumerate(layers[d]):
+                        x_coords[n] = float(i)
+                for d in range(max_depth - 1, -1, -1):
+                    if d not in layers:
+                        continue
+                    layers[d].sort(key=lambda n: (
+                        sum(x_coords[c] for c in G.successors(n)) / G.out_degree(n)
+                        if G.out_degree(n) > 0 else x_coords[n]
+                    ))
+                    for i, n in enumerate(layers[d]):
+                        x_coords[n] = float(i)
+
+            # Coordinate assignment: evenly space each layer after barycenter ordering,
+            # then center parents over children in a single bottom-up pass clamped to the
+            # global horizontal span so no isolated branch can drift off into whitespace.
+            min_gap = 1.2
+            pos_x = {}
+            for d, nodes in layers.items():
+                offset = (len(nodes) - 1) / 2.0
+                for i, n in enumerate(nodes):
+                    pos_x[n] = (i - offset) * min_gap
+
+            max_w = max((len(ns) for ns in layers.values()), default=1)
+            half_span = max(0.5 * (max_w - 1) * min_gap, min_gap)
+
             for d in range(max_depth - 1, -1, -1):
-                if d not in layers: continue
-                def child_avg_x(n):
+                nodes = layers.get(d, [])
+                if not nodes:
+                    continue
+                targets = []
+                for n in nodes:
                     succs = list(G.successors(n))
-                    if not succs: return x_coords[n]
-                    return sum(x_coords[c] for c in succs) / len(succs)
-                
-                layers[d].sort(key=child_avg_x)
-                for i, n in enumerate(layers[d]):
-                    x_coords[n] = i
+                    tx = sum(pos_x[c] for c in succs) / len(succs) if succs else pos_x[n]
+                    targets.append(max(-half_span, min(half_span, tx)))
+                # Resolve overlaps symmetrically from center outward (zero runaway drift)
+                placed = list(targets)
+                mid = len(placed) // 2
+                for i in range(mid + 1, len(placed)):
+                    if placed[i] - placed[i - 1] < min_gap:
+                        placed[i] = placed[i - 1] + min_gap
+                for i in range(mid - 1, -1, -1):
+                    if placed[i + 1] - placed[i] < min_gap:
+                        placed[i] = placed[i + 1] - min_gap
+                for n, x in zip(nodes, placed):
+                    pos_x[n] = x
 
-        # 3. Final Coordinate Assignment (Center the layers)
-        pos = {}
-        for d, nodes in layers.items():
-            width = len(nodes)
-            offset = (width - 1) / 2.0
-            for i, n in enumerate(nodes):
-                # X is centered, Y is inverted so the root (depth 0) is at the top
-                pos[n] = (i - offset, -d)
-
-        # ---------------------------------------------------------
-        # DRAWING
-        # ---------------------------------------------------------
-        node_colors = []
-        node_shapes = {}
-        for node in G.nodes():
-            if self.is_reticulation_node(G, node):
-                node_shapes[node] = 'D'
-                node_colors.append('orange')
-            elif G.out_degree(node) == 0:
-                node_shapes[node] = 'o'
-                node_colors.append('lightgreen')
+            if pos_x:
+                x_mid = 0.5 * (min(pos_x.values()) + max(pos_x.values()))
+                pos = {n: (pos_x[n] - x_mid, -float(depths[n])) for n in G.nodes()}
             else:
-                node_shapes[node] = 'o'
-                node_colors.append('lightblue')
+                pos = {}
+        else:
+            # Top-down multipartite layout (do not mutate G's node attributes permanently)
+            H = nx.DiGraph()
+            H.add_nodes_from(G.nodes())
+            H.add_edges_from(G.edges())
+            for node, depth in depths.items():
+                H.nodes[node]['layer'] = depth
+            raw_pos = nx.multipartite_layout(H, subset_key='layer', align='horizontal')
+            # Invert Y so root (layer 0) sits at top, and rescale to unit-like coordinates
+            xs = [p[0] for p in raw_pos.values()] or [0.0]
+            ys = [p[1] for p in raw_pos.values()] or [0.0]
+            x_span = max(max(xs) - min(xs), 1e-6)
+            y_span = max(max(ys) - min(ys), 1e-6)
+            max_w = max((len(ns) for ns in layers.values()), default=1)
+            pos = {
+                n: ((raw_pos[n][0] / x_span) * max(max_w - 1, 1) * 1.15,
+                    -(raw_pos[n][1] - min(ys)) / y_span * max(max_depth, 1))
+                for n in G.nodes()
+            }
 
-        # Draw Edges FIRST (zorder=1) with a slight curve to avoid node collision
-        nx.draw_networkx_edges(
-            G, pos, 
-            arrows=True, 
-            connectionstyle="arc3,rad=0.1", # Curve edges
-            node_size=1000,                 # Stop arrows exactly at node border
-            #zorder=1                        # Keep underneath nodes
+        # Labels & adaptive sizing
+        labels = {}
+        max_label_len = 1
+        for n, data in G.nodes(data=True):
+            raw = data.get('label', '')
+            if raw is None:
+                raw = ''
+            lbl = str(n) if (uid_labeled and raw == '') else str(raw)
+            labels[n] = lbl
+            if lbl:
+                max_label_len = max(max_label_len, len(lbl))
+
+        max_width = max((len(ns) for ns in layers.values()), default=1)
+        n_layers = max(len(layers), 1)
+        x_extent = (max(p[0] for p in pos.values()) - min(p[0] for p in pos.values())) if len(pos) > 1 else 1.0
+
+        if figsize is None:
+            per_col = max(1.05, 0.16 * min(max_label_len, 14) + 0.72)
+            fig_w = max(6.5, min(36.0, max(max_width, x_extent + 1.0) * per_col + 2.0))
+            fig_h = max(4.8, min(26.0, n_layers * 1.35 + 1.8))
+            figsize = (fig_w, fig_h)
+
+        # Scale node & font size smoothly with graph density
+        density = max(max_width, n_layers * 0.8)
+        node_size = int(max(240, min(1100, 7200 / max(density, 6.5))))
+        font_size = round(max(6.0, min(10.0, 10.2 - 0.11 * max(0.0, density - 8.0))), 1)
+
+        root = cls.get_dag_root(G) if G.number_of_nodes() > 0 else None
+        node_meta = {}
+        for node in G.nodes():
+            if cls.is_reticulation_node(G, node):
+                is_auto = bool(G.nodes[node].get('autopolyploidy', False))
+                node_meta[node] = (
+                    'D',
+                    '#FB8500' if is_auto else '#FFB703',
+                    '#9A3412' if is_auto else '#B45309',
+                    'auto' if is_auto else 'allo',
+                )
+            elif G.out_degree(node) == 0:
+                node_meta[node] = ('o', '#A8E6CF', '#2D6A4F', 'leaf')
+            elif node == root:
+                node_meta[node] = ('o', '#8ECAE6', '#1D3557', 'root')
+            else:
+                node_meta[node] = ('o', '#BDE0FE', '#2B5B84', 'internal')
+
+        return pos, labels, figsize, node_size, font_size, node_meta
+
+    def _draw_dag(self, layout='barycenter', filename=None, uid_labeled=False,
+                  launch=True, figsize=None, title=None, dpi=300):
+        """Shared Matplotlib renderer for `visualize` and `visualize2`."""
+        from matplotlib.lines import Line2D
+
+        G = self.dag
+        pos, labels, fig_size, node_size, font_size, node_meta = self._vis_layout_and_style(
+            G, layout=layout, uid_labeled=uid_labeled, figsize=figsize
         )
 
-        # Draw Nodes SECOND (zorder=2) so they sit perfectly on top
-        for shape in set(node_shapes.values()):
-            shaped_nodes = [n for n in G.nodes if node_shapes[n] == shape]
-            nx.draw_networkx_nodes(
-                G, pos, nodelist=shaped_nodes,
-                node_shape=shape,
-                node_color=[node_colors[list(G.nodes).index(n)] for n in shaped_nodes],
-                node_size=1000,
-                #zorder=2
-            )
+        fig, ax = plt.subplots(figsize=fig_size, facecolor='white')
+        ax.set_facecolor('white')
 
-        # Labels
-        labels = {}
-        for n, d in G.nodes(data=True):
-            label = d.get('label', None)
-            labels[n] = str(n) if uid_labeled and label == '' else label
-            
-        nx.draw_networkx_labels(G, pos, labels=labels, font_size=10)#, zorder=3)
-
-        plt.axis('off')
-        plt.tight_layout()
-        if filename:
-            plt.savefig(filename, dpi=690)
-            print(f'Graph saved to {filename}')
-        if launch:
-            plt.show()
-        else:
-            plt.close()
-
-    def visualize2(self, filename=None, uid_labeled=False, launch=True):
-        G = self.dag
-        depths = self.compute_depths(G)
-
-        # Annotate graph with depth-based 'layer' for multipartite layout
-        for node, depth in depths.items():
-            G.nodes[node]['layer'] = depth
-
-        pos = nx.multipartite_layout(G, subset_key='layer')
-
-        # Color and shape encoding
-        node_colors = []
-        node_shapes = {}
-        for node in G.nodes():
-            if self.is_reticulation_node(G, node):
-                node_shapes[node] = 'D'
-                node_colors.append('orange')
-            elif G.out_degree(node) == 0:
-                node_shapes[node] = 'o'
-                node_colors.append('lightgreen')
+        # Partition edges into normal tree edges, reticulation edges, and parallel auto edges
+        tree_edges = []
+        retic_edges = []
+        parallel_edges = []
+        for u, v, data in G.edges(data=True):
+            mult = data.get('multiplicity', 1)
+            if mult > 1:
+                parallel_edges.append((u, v, mult))
+            elif self.is_reticulation_node(G, v):
+                retic_edges.append((u, v))
             else:
-                node_shapes[node] = 'o'
-                node_colors.append('lightblue')
+                tree_edges.append((u, v))
 
-        for shape in set(node_shapes.values()):
-            shaped_nodes = [n for n in G.nodes if node_shapes[n] == shape]
+        arrow_size = max(8, min(14, int(round(font_size * 1.35))))
+        if tree_edges:
+            nx.draw_networkx_edges(
+                G, pos, edgelist=tree_edges, ax=ax,
+                arrows=True, arrowsize=arrow_size, arrowstyle='-|>',
+                edge_color='#4A5568', width=1.4, alpha=0.88,
+                connectionstyle='arc3,rad=0.04', node_size=node_size,
+            )
+        if retic_edges:
+            nx.draw_networkx_edges(
+                G, pos, edgelist=retic_edges, ax=ax,
+                arrows=True, arrowsize=arrow_size, arrowstyle='-|>',
+                edge_color='#D97706', width=1.8, alpha=0.92, style='dashed',
+                connectionstyle='arc3,rad=0.14', node_size=node_size,
+            )
+        # Render parallel autopolyploidy edges with distinct symmetric arcs so every copy is visible
+        for u, v, mult in parallel_edges:
+            spread = 0.22 if mult == 2 else 0.30
+            rads = [
+                -spread + (2.0 * spread * k) / (mult - 1)
+                for k in range(mult)
+            ]
+            for rad in rads:
+                nx.draw_networkx_edges(
+                    G, pos, edgelist=[(u, v)], ax=ax,
+                    arrows=True, arrowsize=arrow_size, arrowstyle='-|>',
+                    edge_color='#EA580C', width=1.8, alpha=0.92, style='dashed',
+                    connectionstyle=f'arc3,rad={rad:.3f}', node_size=node_size,
+                )
+
+        # Draw nodes grouped by shape with crisp borders (O(V) lookup)
+        by_shape = defaultdict(list)
+        for node, (shape, _fc, _ec, _kind) in node_meta.items():
+            by_shape[shape].append(node)
+        for shape, nodelist in by_shape.items():
             nx.draw_networkx_nodes(
-                G, pos, nodelist=shaped_nodes,
+                G, pos, nodelist=nodelist, ax=ax,
                 node_shape=shape,
-                node_color=[node_colors[list(G.nodes).index(n)] for n in shaped_nodes],
-                node_size=1000
+                node_color=[node_meta[n][1] for n in nodelist],
+                edgecolors=[node_meta[n][2] for n in nodelist],
+                linewidths=1.5,
+                node_size=node_size,
             )
 
-        nx.draw_networkx_edges(G, pos, arrows=True)
+        # Draw labels: short labels (<= 4 chars, e.g. 'A', 'Ret.') centered inside nodes;
+        # longer leaf names placed neatly below the leaf circle with a soft white halo so they
+        # never overflow or clip node borders.
+        inside_labels = {}
+        below_labels = {}
+        for n, lbl in labels.items():
+            if not lbl:
+                continue
+            if node_meta[n][3] == 'leaf' and len(lbl) > 4:
+                below_labels[n] = lbl
+            else:
+                inside_labels[n] = lbl
 
-        # Labels (with uid fallback)
-        labels = {}
-        for n, d in G.nodes(data=True):
-            label = d.get('label', None)
-            labels[n] = str(n) if uid_labeled and label == '' else label
-        nx.draw_networkx_labels(G, pos, labels=labels, font_size=10)
+        if inside_labels:
+            nx.draw_networkx_labels(
+                G, pos, labels=inside_labels, ax=ax,
+                font_size=font_size, font_weight='bold', font_color='#1A202C',
+            )
+        if below_labels:
+            below_pos = {n: (pos[n][0], pos[n][1] - 0.24) for n in below_labels}
+            nx.draw_networkx_labels(
+                G, below_pos, labels=below_labels, ax=ax,
+                font_size=font_size, font_weight='bold', font_color='#1B4332',
+                verticalalignment='top',
+                bbox=dict(boxstyle='round,pad=0.14', facecolor='white', edgecolor='none', alpha=0.88),
+            )
 
-        plt.axis('off')
-        plt.tight_layout()
+        # Compact contextual legend (only categories present in G)
+        kinds_present = {meta[3] for meta in node_meta.values()}
+        legend_items = []
+        if 'leaf' in kinds_present:
+            legend_items.append(Line2D([0], [0], marker='o', color='none', label='Taxon (leaf)',
+                                       markerfacecolor='#A8E6CF', markeredgecolor='#2D6A4F', markersize=8))
+        if 'internal' in kinds_present or 'root' in kinds_present:
+            legend_items.append(Line2D([0], [0], marker='o', color='none', label='Speciation / tree node',
+                                       markerfacecolor='#BDE0FE', markeredgecolor='#2B5B84', markersize=8))
+        if 'allo' in kinds_present:
+            legend_items.append(Line2D([0], [0], marker='D', color='none', label='Allopolyploid reticulation',
+                                       markerfacecolor='#FFB703', markeredgecolor='#B45309', markersize=7.5))
+        if 'auto' in kinds_present:
+            legend_items.append(Line2D([0], [0], marker='D', color='none', label='Autopolyploid reticulation',
+                                       markerfacecolor='#FB8500', markeredgecolor='#9A3412', markersize=7.5))
+        if legend_items:
+            ax.legend(handles=legend_items, loc='upper right', frameon=True,
+                      facecolor='white', edgecolor='#CBD5E1', fontsize=max(7.5, font_size - 0.5))
+
+        if title:
+            ax.set_title(title, fontsize=max(11, font_size + 2), fontweight='bold', color='#1A202C', pad=10)
+
+        ax.margins(x=0.10, y=0.12)
+        ax.axis('off')
+        fig.tight_layout()
         if filename:
-            plt.savefig(filename, dpi=690)
+            fig.savefig(filename, dpi=dpi, bbox_inches='tight', facecolor='white')
             print(f'Graph saved to {filename}')
         if launch:
             plt.show()
         else:
-            plt.close()
+            plt.close(fig)
+
+    def visualize(self, filename=None, uid_labeled=False, launch=True,
+                  figsize=None, title=None, dpi=300):
+        """
+        Render the phylogenetic network using a barycentric crossing-minimizing
+        hierarchical layout with automatic figure, node, and font scaling.
+        """
+        self._draw_dag(layout='barycenter', filename=filename, uid_labeled=uid_labeled,
+                       launch=launch, figsize=figsize, title=title, dpi=dpi)
+
+    def visualize2(self, filename=None, uid_labeled=False, launch=True,
+                   figsize=None, title=None, dpi=300):
+        """
+        Render the phylogenetic network using a top-down multipartite layered
+        layout with automatic figure, node, and font scaling.
+        """
+        self._draw_dag(layout='multipartite', filename=filename, uid_labeled=uid_labeled,
+                       launch=launch, figsize=figsize, title=title, dpi=dpi)
 
     def interact(self, filename, uid_labeled=False, launch=True):
         '''
         Interactive DAG visualization using pyvis.
-        Emulates the structure and appearance of the matplotlib-based layout.
+        Scales canvas height with graph depth and renders parallel autopolyploidy edges.
         '''
         filename = Path(filename)
-        net = Network(height='800px', width='100%', directed=True, layout=True)
-        net.toggle_physics(False)  # Static layout for hierarchy-like appearance
-
         G = self.dag
         depths = self.compute_depths(G)
+        n_layers = (max(depths.values()) + 1) if depths else 1
+        canvas_h = max(650, min(1400, n_layers * 115 + 180))
 
-        # Add nodes
+        net = Network(height=f'{canvas_h}px', width='100%', directed=True, layout=True)
+        net.toggle_physics(False)  # Static layout for hierarchy-like appearance
+
         for node, data in G.nodes(data=True):
-            label = data.get('label', '')
-            if not uid_labeled and label == '':
+            label = data.get('label', '') or ''
+            if uid_labeled and label == '':
+                label = str(node)
+            elif not uid_labeled and label == '':
                 label = ' '
 
             node_type = 'internal'
             shape = 'ellipse'
-            color = 'lightblue'
+            color = '#BDE0FE'
+            extra = ''
 
             if self.is_reticulation_node(G, node):
-                node_type = 'reticulation'
+                is_auto = bool(data.get('autopolyploidy', False))
+                node_type = 'autopolyploid reticulation' if is_auto else 'reticulation'
                 shape = 'diamond'
-                color = 'orange'
+                color = '#FB8500' if is_auto else '#FFB703'
+                auto_ev = data.get('auto_events', 0)
+                allo_ev = data.get('allo_events', 0)
+                extra = f' (allo={allo_ev}, auto={auto_ev})'
             elif G.out_degree(node) == 0:
                 node_type = 'leaf'
-                color = 'lightgreen'
+                color = '#A8E6CF'
 
             level = depths.get(node, 0)
-
             net.add_node(
                 str(node),
                 label=label,
-                title=f'{node_type} node: {node}',
+                title=f'{node_type} node: {node}{extra}',
                 level=level,
                 shape=shape,
                 color=color,
-                size=20
+                size=22,
             )
 
-        # Add edges
-        for u, v in G.edges():
-            net.add_edge(str(u), str(v), width=1)
+        # Add edges (expanding parallel autopolyploidy edges so every parental lineage is shown)
+        for u, v, data in G.edges(data=True):
+            mult = data.get('multiplicity', 1)
+            is_ret = self.is_reticulation_node(G, v)
+            edge_color = '#EA580C' if mult > 1 else ('#D97706' if is_ret else '#4A5568')
+            for _ in range(mult):
+                net.add_edge(str(u), str(v), width=2 if is_ret else 1.4,
+                             color=edge_color, dashes=(is_ret or mult > 1))
 
         # Save and optionally open
         net.save_graph(str(filename))
@@ -875,11 +1068,9 @@ class ReticulateTree:
                 print(f'Failed to display HTML. Reason: {e}\nTrying to open in browser...')
                 try:
                     webbrowser.open(str(filename))
-                    # Wait for the user to come back
                     input('Press Enter to continue...')
-                except:
+                except Exception:
                     print('Failed to open in browser. Please open the file manually.')
-                    pass
 
     # ───── MODULE: Comparative features ─────
 
@@ -1016,6 +1207,7 @@ class ReticulateTree:
         distance = nx.graph_edit_distance(
             self.dag, other.dag,
             node_match=lambda u, v: u.get('label') == v.get('label'),
+            edge_match=lambda e1, e2: e1.get('multiplicity', 1) == e2.get('multiplicity', 1),
             timeout=timeout,
         )
         if normalize:
@@ -1192,8 +1384,12 @@ class ReticulateTree:
             changed = False
             for node in list(H.nodes()):
                 if H.in_degree(node) == 1 and H.out_degree(node) == 1:
+                    if H.nodes[node].get('autopolyploidy', False):
+                        continue
                     parent = next(H.predecessors(node))
                     child = next(H.successors(node))
+                    if H[parent][node].get('multiplicity', 1) > 1 or H[node][child].get('multiplicity', 1) > 1:
+                        continue
                     H.remove_node(node)
                     if parent != child:
                         H.add_edge(parent, child)
@@ -1403,9 +1599,10 @@ class ReticulateTree:
         for node in reversed(list(nx.topological_sort(G))):
             vector = [0] * len(taxa)
             for child in G.successors(node):
+                mult = G[node][child].get('multiplicity', 1)
                 child_vector = vectors[child]
                 for i in range(len(taxa)):
-                    vector[i] += child_vector[i]
+                    vector[i] += mult * child_vector[i]
             if G.out_degree(node) == 0:
                 vector[position[G.nodes[node]['label']]] += 1
             vectors[node] = vector
