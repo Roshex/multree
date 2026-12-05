@@ -584,7 +584,8 @@ class ReticulateTree:
                 G.remove_node(n)  # remove leaf reference
 
                 target = defs[hid]
-                if G.out_degree(target) > 1:  # cladistic case: wrap children under structural node once
+                out_mult = sum(G[target][c].get('multiplicity', 1) for c in G.successors(target))
+                if out_mult > 1:  # cladistic case, including nested autopolyploidy: wrap children under structural node once
                     new_node = hid + '_ref'
                     G.add_node(new_node)
                     for child in list(G.successors(target)):
@@ -665,7 +666,9 @@ class ReticulateTree:
                     if len(children) == 1:
                         only = children[0]
                         mult = G[node][only].get('multiplicity', 1)
-                        if mult == 1 and only not in retnodes and G.out_degree(only) > 1:
+                        only_out_mult = sum(G[only][c].get('multiplicity', 1) for c in G.successors(only))
+                        # cladistic case, including nested autopolyploidy
+                        if mult == 1 and only not in retnodes and only_out_mult > 1:
                             inner_parts = []
                             for gc in G.successors(only):
                                 gmult = G[only][gc].get('multiplicity', 1)
